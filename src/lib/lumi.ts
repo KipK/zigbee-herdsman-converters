@@ -8096,15 +8096,10 @@ async function w100WriteFrame(entity: Zh.Endpoint | Zh.Group, type: number, coun
     await entity.write(64704, {65522: {value, type: 0x41}}, {manufacturerCode: 4447, disableDefaultResponse: true});
 }
 
-/**
- * Kept in the device meta, saved with the database (every 5 minutes, no extra write) so that it continues after a restart.
- * After a restart, skip the values that may have been sent after the last save.
- */
+/** Only pairs a frame with its acknowledgement, the W100 accepts any value. */
 function w100NextCounter(device: Zh.Device): number {
-    const skip = globalStore.getValue(device, "w100_counter_loaded") ? 0 : 10;
-    globalStore.putValue(device, "w100_counter_loaded", true);
-    const counter = (((device.meta.w100Counter as number | undefined) ?? 0) + 1 + skip) & 0xff;
-    device.meta.w100Counter = counter;
+    const counter = (globalStore.getValue(device, "w100_counter", 0) + 1) & 0xff;
+    globalStore.putValue(device, "w100_counter", counter);
     return counter;
 }
 
@@ -8274,6 +8269,10 @@ async function w100Restore(device: Zh.Device, options: KeyValue | undefined, sta
         // Without state (watchdog): only the bindings and reporting configuration.
         if (state && device.meta.w100HaMode === "ON" && w100IsHa(device, options)) {
             await w100Subscribe(endpoint, device, {...w100Defaults, ...state} as W100State, options);
+        } else if (state && (device.meta.w100ThermostatMode ?? state.thermostat_mode) === "ON" && !w100IsHa(device, options)) {
+            // PMTSD: the middle line blinks until the W100 has received all values.
+            const meta = {device, state} as unknown as Tz.Meta;
+            await w100SendPMTSD(endpoint, w100GetPmtsd(meta), device);
         }
         await endpoint.read<"manuSpecificLumi", ManuSpecificLumi>("manuSpecificLumi", [0x0172], {manufacturerCode});
     } catch (error) {
@@ -11730,6 +11729,8 @@ export const toZigbee = {
                 await w100WriteLegacyMode(entity, device, on);
                 // Data without any valid tag unsubscribes.
                 if (ha) await w100WriteThermostat(entity, [0x00, Zcl.DataType.BOOLEAN, 0x00]);
+                // PMTSD: the middle line blinks until the W100 has received all values, don't wait for its request.
+                else if (on) await w100SendPMTSD(entity, w100GetPmtsd(meta), device);
             }
 
             // Only set for firmware with 0x0174, used to subscribe again after a reboot.

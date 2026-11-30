@@ -1492,12 +1492,26 @@ describe("TH-S04D (W100) thermostat", () => {
         await expect(set("w100_pmtsd", "occupied_heating_setpoint", 31)).rejects.toThrow("must be between 5 and 30");
     });
 
-    it("PMTSD: keeps the frame counter in the device meta, skipping ahead after a restart", async () => {
-        const {write, set, device} = setup({w100Counter: 250});
-        await set("w100_pmtsd", "occupied_heating_setpoint", 21);
-        await set("w100_pmtsd", "occupied_heating_setpoint", 22);
-        expect(frames(write).map((f) => f[4])).toStrictEqual([5, 6]);
-        expect(device.meta.w100Counter).toStrictEqual(6);
+    it("PMTSD: sends all values after subscribing, the W100 blinks until it has them", async () => {
+        const {write, set} = setup({}, {thermostat_protocol: "legacy"});
+        await set("w100_mode", "thermostat_mode", "ON");
+        expect(frames(write).map((f) => f[6])).toStrictEqual([0x02, 0x05]);
+        expect(frames(write)[1].subarray(22).toString()).toStrictEqual("P0_M1_T20_S0_D0");
+        write.mockClear();
+        await set("w100_mode", "thermostat_mode", "OFF");
+        expect(frames(write).map((f) => f[6])).toStrictEqual([0x04]);
+    });
+
+    it("PMTSD: sends all values on restore when the thermostat mode is on", async () => {
+        for (const [meta, sent] of [
+            [{w100ThermostatMode: "ON"}, true],
+            [{w100ThermostatMode: "OFF"}, false],
+        ] as const) {
+            const {write, report} = setup({...meta}, {}, {occupied_heating_setpoint: 18});
+            await report({238: 1641});
+            expect(frames(write).map((f) => f.subarray(22).toString())).toStrictEqual(sent ? ["P0_M1_T18_S0_D0"] : []);
+            globalStore.clear(); // The restore runs at most every 10 seconds.
+        }
     });
 
     it("PMTSD: acknowledges a change on the device and sends back the result", async () => {
@@ -1543,8 +1557,9 @@ describe("TH-S04D (W100) thermostat", () => {
         await set("w100_mode", "thermostat_mode", "ON");
         expect(device.meta.w100HaMode).toBeUndefined();
         expectValid(frames(write)[0]);
+        // PMTSD: subscription then all values, sent again after a reboot.
         await report({238: 1641});
-        expect(write).toHaveBeenCalledTimes(1);
+        expect(frames(write).map((f) => f[6])).toStrictEqual([0x02, 0x05, 0x05]);
 
         // Setpoint step, then the state, the limits (tags 4-7) and the allowed modes / fan modes (tags 8/9, all allowed).
         const subscribe = [
